@@ -1,0 +1,88 @@
+name: Build LTP for MIPS64
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      TZ: Asia/Shanghai
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install toolchain and dependencies
+        run: |
+          apt-get update
+          apt-get install -y gcc-mips64el-linux-gnuabi64 g++-mips64el-linux-gnuabi64 make git file curl tzdata \
+            autoconf automake bison flex m4 pkg-config libtool libc6-dev
+
+          ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+          echo "=== Toolchain version ==="
+          mips64el-linux-gnuabi64-gcc --version
+
+      - name: Clone repository
+        run: |
+          git clone --depth 1 http://gitea:3000/${{ github.repository }}.git .
+          ls -la
+
+      - name: Build LTP for MIPS64
+        run: |
+          echo "=== Generating configure script ==="
+          make autotools
+
+          echo "=== Configuring LTP for MIPS64 ==="
+          ./configure \
+            --host=mips64el-linux-gnuabi64 \
+            --prefix=/opt/ltp \
+            CC=mips64el-linux-gnuabi64-gcc \
+            CXX=mips64el-linux-gnuabi64-g++ \
+            CFLAGS="-O2" \
+            LDFLAGS=""
+
+          echo "=== Building LTP ==="
+          make -j$(nproc)
+
+          echo "=== Installing LTP ==="
+          make DESTDIR=$(pwd)/install install
+
+          echo "=== Build complete ==="
+          ls -la install/opt/ltp/
+
+      - name: Package artifacts
+        run: |
+          cd install/opt
+          tar -czvf ../../ltp-mips64.tar.gz ltp
+          cd ../..
+          ls -lh ltp-mips64.tar.gz
+
+      - name: Upload to Artifact Repository
+        env:
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.PLATFORM_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$PLATFORM_TOKEN" ]; then
+            echo "Warning: PLATFORM_URL or PLATFORM_TOKEN not set, skipping upload"
+            exit 0
+          fi
+
+          VERSION="20240930.$(date +%Y%m%d%H%M%S)"
+
+          curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+            -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+            -F "name=ltp-mips64" \
+            -F "description=Linux Test Project (LTP) - POSIX compliance testing suite (MIPS64)" \
+            -F "version=${VERSION}" \
+            -F "git_commit=${{ github.sha }}" \
+            -F "git_branch=${{ github.ref_name }}" \
+            -F "git_repo=${{ github.repository }}" \
+            -F "build_config=configure --host=mips64el-linux-gnuabi64" \
+            -F "compiler_version=gcc-mips64el-linux-gnuabi64" \
+            -F "workflow_name=${{ github.workflow }}" \
+            -F "workflow_run_id=${{ github.run_number }}" \
+            -F "file=@ltp-mips64.tar.gz"
+
+          echo "Upload complete!"

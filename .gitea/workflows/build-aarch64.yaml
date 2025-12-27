@@ -1,0 +1,88 @@
+name: Build LTP for AArch64
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      TZ: Asia/Shanghai
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install toolchain and dependencies
+        run: |
+          apt-get update
+          apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu make git file curl tzdata \
+            autoconf automake bison flex m4 pkg-config libtool libc6-dev
+
+          ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+          echo "=== Toolchain version ==="
+          aarch64-linux-gnu-gcc --version
+
+      - name: Clone repository
+        run: |
+          git clone --depth 1 http://gitea:3000/${{ github.repository }}.git .
+          ls -la
+
+      - name: Build LTP for AArch64
+        run: |
+          echo "=== Generating configure script ==="
+          make autotools
+
+          echo "=== Configuring LTP for AArch64 ==="
+          ./configure \
+            --host=aarch64-linux-gnu \
+            --prefix=/opt/ltp \
+            CC=aarch64-linux-gnu-gcc \
+            CXX=aarch64-linux-gnu-g++ \
+            CFLAGS="-O2" \
+            LDFLAGS=""
+
+          echo "=== Building LTP ==="
+          make -j$(nproc)
+
+          echo "=== Installing LTP ==="
+          make DESTDIR=$(pwd)/install install
+
+          echo "=== Build complete ==="
+          ls -la install/opt/ltp/
+
+      - name: Package artifacts
+        run: |
+          cd install/opt
+          tar -czvf ../../ltp-aarch64.tar.gz ltp
+          cd ../..
+          ls -lh ltp-aarch64.tar.gz
+
+      - name: Upload to Artifact Repository
+        env:
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.PLATFORM_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$PLATFORM_TOKEN" ]; then
+            echo "Warning: PLATFORM_URL or PLATFORM_TOKEN not set, skipping upload"
+            exit 0
+          fi
+
+          VERSION="20240930.$(date +%Y%m%d%H%M%S)"
+
+          curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+            -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+            -F "name=ltp-aarch64" \
+            -F "description=Linux Test Project (LTP) - POSIX compliance testing suite (AArch64)" \
+            -F "version=${VERSION}" \
+            -F "git_commit=${{ github.sha }}" \
+            -F "git_branch=${{ github.ref_name }}" \
+            -F "git_repo=${{ github.repository }}" \
+            -F "build_config=configure --host=aarch64-linux-gnu" \
+            -F "compiler_version=gcc-aarch64-linux-gnu" \
+            -F "workflow_name=${{ github.workflow }}" \
+            -F "workflow_run_id=${{ github.run_number }}" \
+            -F "file=@ltp-aarch64.tar.gz"
+
+          echo "Upload complete!"
